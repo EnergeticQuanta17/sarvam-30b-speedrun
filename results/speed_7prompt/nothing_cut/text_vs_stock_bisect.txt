@@ -1,0 +1,27 @@
+== r2 vs stock
+  en_chat_1: differs at char 1072/1072
+  en_chat_2: differs at char 996/996
+  hi_chat_1: differs at char 889/889
+  hi_chat_2: differs at char 805/805
+  en_hi_mt: differs at char 1082/1082
+  code_py: differs at char 874/874
+  rewrite_edit: differs at char 1060/1060
+identical 0/7
+== r2c2 vs stock
+  en_chat_1: differs at char 80/1072
+  en_chat_2: differs at char 164/996
+  hi_chat_1: differs at char 238/889
+  hi_chat_2: differs at char 1/805
+  en_hi_mt: differs at char 832/1082
+  code_py: differs at char 27/874
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f vs stock
+  en_chat_1: differs at char 80/1072
+  en_chat_2: differs at char 164/996
+  hi_chat_1: differs at char 238/889
+  hi_chat_2: differs at char 1/805
+  en_hi_mt: differs at char 832/1082
+  code_py: differs at char 27/874
+  rewrite_edit: differs at char 111/1060
+identical 0/7

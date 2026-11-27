@@ -1,0 +1,28 @@
+== ctl420_end.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== ctl420_start.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_full_e3A_m12500.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_full_m13000.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_hot128_m6_e3A_m12500.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_hot96_m8_m13000.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_v128k_e3A_m12900.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== r4f_v128k_m13400.json
+  rewrite_edit: differs at char 111/1060
+identical 0/7
+== stock_lmnone_m13000.json
+identical 7/7
+== stock_mmap_m13000.json
+identical 7/7

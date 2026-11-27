@@ -1,0 +1,16 @@
+{
+ "config": "chat-only: chat_only_k101_v128k.gguf + draft head A, patches 0001-0002 (clean rebuild), scripts/run_server_chat_only.sh flags",
+ "note": "7 prompts (scripts/bench/prompts.jsonl) x 256 tokens, greedy, warmup scripts/bench/warmup_prompt.jsonl. Identical in all 3 reps and to the original build; the later build with patches 0003 + optional 0004 gives the same text.",
+ "n_predict": 256,
+ "reps": 3,
+ "hash": "sha1(reasoning + '\\x00' + content)[:16], as written by bench_server.py",
+ "outputs": {
+  "en_chat_1": "e61d757ad8df48e8",
+  "en_chat_2": "b938bdc268077987",
+  "hi_chat_1": "8e7fc09bd5419799",
+  "hi_chat_2": "65fd7c610ddbd068",
+  "en_hi_mt": "b66e6affcab13c02",
+  "code_py": "157f149d0bd939c3",
+  "rewrite_edit": "c7244b2cfe0d5421"
+ }
+}

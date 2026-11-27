@@ -1,0 +1,15 @@
+models/
+*.gguf
+data/raw/
+*.bin
+llama.cpp*/
+.venv/
+venv/
+logs/
+*.log
+*.nsys-rep
+*.sqlite
+results/local/
+__pycache__/
+*.pyc
+*.part

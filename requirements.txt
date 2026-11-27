@@ -1,0 +1,12 @@
+# Python 3.10+. The benchmark and eval clients use only the standard library.
+# prune/slice_gguf.py: numpy + the gguf package. For a byte-identical file use llama.cpp's own gguf-py at commit
+# a956a852c (scripts/reproduce.sh passes --gguf-py llama.cpp/gguf-py); its dependencies are listed here.
+numpy>=1.26
+pyyaml>=5.1
+tqdm>=4.27
+requests>=2.25
+# optional: the PyPI gguf package, if you do not use llama.cpp/gguf-py
+# gguf>=0.17
+# scripts/eval/fetch_data.py
+pandas>=2.0
+pyarrow>=14

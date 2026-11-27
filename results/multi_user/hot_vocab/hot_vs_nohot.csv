@@ -1,0 +1,11 @@
+config,users,aggregate_tps,per_user_tps_mean,ttft_mean_s
+full_hot96,1,256.3,279.8,0.117
+full_hot96,2,350.9,193.5,0.179
+full_hot96,4,458.2,130.6,0.304
+full_hot96,8,501.8,70.0,0.416
+full_hot96,16,477.6,33.1,0.799
+full_nohot,1,234.6,254.0,0.092
+full_nohot,2,412.0,224.8,0.107
+full_nohot,4,491.0,140.6,0.281
+full_nohot,8,582.7,82.6,0.436
+full_nohot,16,575.7,39.6,0.691
