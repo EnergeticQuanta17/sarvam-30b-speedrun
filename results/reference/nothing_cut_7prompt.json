@@ -1,0 +1,16 @@
+{
+ "config": "nothing cut: official Q4_K_M + expert cache 12500 MiB + draft head A, scripts/run_server_nothing_cut.sh flags",
+ "note": "Same protocol. Measured on the development build (patches 0001-0003 + optional 0004). Not re-checked on a build without patch 0004.",
+ "n_predict": 256,
+ "reps": 3,
+ "hash": "sha1(reasoning + '\\x00' + content)[:16], as written by bench_server.py",
+ "outputs": {
+  "en_chat_1": "78bf8f558cf0243a",
+  "en_chat_2": "d3bbcfdf557e960b",
+  "hi_chat_1": "44897b97e3e48011",
+  "hi_chat_2": "71615953a5a6e5ac",
+  "en_hi_mt": "e2157b6471f14180",
+  "code_py": "cf8358fa64fb3790",
+  "rewrite_edit": "17c45e9222c2a17e"
+ }
+}

@@ -1,0 +1,23 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5812b6efb..d544ddce3 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -4662,6 +4662,7 @@ private:
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
+                     // add prompt tokens for processing in the current batch
++                    const int32_t n_batch_at_slot = batch.size(); // tokens other slots put in this batch (speedrun blogb: multi-user fix)
+                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                         // get next token to process
+                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
+@@ -4693,7 +4694,9 @@ private:
+                             for (size_t q = 0; ends_blk && q < think_blk.size(); ++q) {
+                                 ends_blk = input_tokens[nt - think_blk.size() + q] == think_blk[q];
+                             }
+-                            if (ends_blk && batch.size() > 0 &&
++                            // only stop if THIS slot already put a token in this batch; requiring an empty batch starved
++                            // new requests while other slots were generating (job 107: all users served one at a time)
++                            if (ends_blk && (int32_t) batch.size() > n_batch_at_slot &&
+                                 slot.task->n_tokens() - slot.prompt.n_tokens() <= (int32_t) think_blk.size()) {
+                                 break;
+                             }

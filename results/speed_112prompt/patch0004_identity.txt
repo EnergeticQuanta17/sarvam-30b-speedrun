@@ -1,0 +1,4 @@
+== chat on vs off
+identical 7/7
+== full on vs off
+identical 7/7

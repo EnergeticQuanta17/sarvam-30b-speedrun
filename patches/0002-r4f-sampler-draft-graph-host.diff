@@ -1,0 +1,641 @@
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 564fa9c4d..8ccb5502b 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -341,7 +341,43 @@ struct common_sampler * common_sampler_init(
+         }
+     }
+ 
+-    if (params.mirostat == 0) {
++    // [r4f] greedy fast path: when the chain ends in greedy and every sampler before it keeps the max-logit token
++    // (filters that always retain the top token, neutral penalties/DRY/XTC), the result is argmax(logits + bias).
++    // Then the backend chain is just [logit_bias] + greedy (one argmax) instead of ~45 tiny kernels per output row.
++    // Disable with LLAMA_R4F_NO_GREEDY_FAST=1.
++    bool r4f_greedy_fast = false;
++    if (params.mirostat == 0 && params.backend_sampling && params.n_probs == 0 && !params.samplers.empty() &&
++            getenv("LLAMA_R4F_NO_GREEDY_FAST") == nullptr) {
++        const bool greedy = (params.samplers.back() == COMMON_SAMPLER_TYPE_TEMPERATURE && params.temp == 0.0f && params.dynatemp_range == 0.0f) ||
++                            (params.samplers.back() == COMMON_SAMPLER_TYPE_TOP_K && params.top_k == 1);
++        bool neutral = greedy;
++        for (const auto & cnstr : params.samplers) {
++            switch (cnstr) {
++                case COMMON_SAMPLER_TYPE_TOP_K:
++                case COMMON_SAMPLER_TYPE_TOP_P:
++                case COMMON_SAMPLER_TYPE_MIN_P:
++                case COMMON_SAMPLER_TYPE_TOP_N_SIGMA:
++                case COMMON_SAMPLER_TYPE_TEMPERATURE:
++                    break; // keep the max-logit token
++                case COMMON_SAMPLER_TYPE_TYPICAL_P:
++                    neutral &= params.typ_p >= 1.0f; break;
++                case COMMON_SAMPLER_TYPE_XTC:
++                    neutral &= params.xtc_probability <= 0.0f || params.xtc_threshold > 0.5f; break;
++                case COMMON_SAMPLER_TYPE_PENALTIES:
++                    neutral &= params.penalty_last_n == 0 ||
++                        (params.penalty_repeat == 1.0f && params.penalty_freq == 0.0f && params.penalty_present == 0.0f); break;
++                case COMMON_SAMPLER_TYPE_DRY:
++                    neutral &= params.dry_multiplier == 0.0f; break;
++                default:
++                    neutral = false; break;
++            }
++        }
++        r4f_greedy_fast = neutral;
++    }
++
++    if (r4f_greedy_fast) {
++        samplers.push_back(llama_sampler_init_greedy());
++    } else if (params.mirostat == 0) {
+ 
+         bool use_adaptive_p = false; // see below
+ 
+@@ -616,6 +652,20 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+     auto & chain = gsmpl->chain;
+     auto & cur_p = gsmpl->cur_p; // initialized by set_logits
+ 
++    // [r4f] a backend chain that only samples (greedy fast path) outputs no logits/probs/candidates:
++    // return its token without building cur_p from the (absent) raw logits.
++    {
++        const llama_token id_b = llama_get_sampled_token_ith(ctx, idx);
++        if (id_b != LLAMA_TOKEN_NULL && !llama_get_sampled_probs_ith(ctx, idx) && !llama_get_sampled_logits_ith(ctx, idx)) {
++            GGML_ASSERT(!gsmpl->grmr    && "using grammar in combination with backend sampling is not supported");
++            GGML_ASSERT(!gsmpl->rbudget && "using reasoning budget in combination with backend sampling is not supported");
++            gsmpl->cur.resize(1);
++            gsmpl->cur[0] = llama_token_data{id_b, 0.0f, 1.0f};
++            cur_p = { gsmpl->cur.data(), 1, 0, false };
++            return id_b;
++        }
++    }
++
+     gsmpl->set_logits(ctx, idx);
+ 
+     // Check if a backend sampler has already sampled a token in which case we
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index b12f38d18..b04f16eef 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -547,6 +547,47 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+     std::vector<float> features_buf;
+     std::vector<float> g_embd_buf;
+ 
++    // [r4f] LLAMA_R4F_E3_MERGE (default on, =0 disables; n_max == 1, one seq): the KV-only decoder row of a verify batch is not decoded in
++    // process(); draft() decodes it together with the seed row (dropped when its token was rejected). The seed batch
++    // always has 2 rows / 1 output (a throw-away row at seed_pos+1 when there is no deferred row), so the draft
++    // context's CUDA graph keeps one topology. Saves one draft decode (launch + input uploads + sync) per step.
++    bool r4f_merge = false;
++    int32_t   r4f_seed_idx  = 0;
++    llama_pos r4f_dummy_pos = -1;
++    bool        r4f_def_valid = false;
++    llama_token r4f_def_tok   = 0;
++    llama_pos   r4f_def_pos   = -1;
++    std::vector<float> r4f_def_g;
++    // [r4f] LLAMA_R4F_E3_FUSEFC (default on, =0 disables; needs merge): verify batches skip the encoder graph; the raw target features go to
++    // the merged seed decode, whose graph applies the encoder (norm + fc) itself. One graph + sync + copies less per step.
++    bool r4f_fuse = false;
++    bool r4f_def_is_feat = false;
++    std::vector<float> r4f_def_feat;
++    bool pending_is_feat = false;
++    std::vector<float> pending_feat_last;
++    bool verify_is_feat = false;
++    std::vector<float> verify_feat;
++
++    // decode the deferred row on its own (its type differs from the seed's, or no draft() consumed it)
++    bool r4f_flush_def() {
++        if (!r4f_def_valid) {
++            return true;
++        }
++        r4f_def_valid = false;
++        auto * ctx_dft = params.ctx_dft;
++        if (r4f_def_pos != llama_memory_seq_pos_max(llama_get_memory(ctx_dft), 0) + 1) {
++            return true;
++        }
++        common_batch b(ctx_dft);
++        const int32_t ri = b.add(r4f_def_tok, r4f_def_pos, 0, false);
++        if (r4f_def_is_feat) {
++            b.set_embd(ri, { r4f_def_feat.data(), 1, (size_t) n_embd_enc });
++        } else {
++            b.set_embd(ri, { r4f_def_g.data(), 1, (size_t) n_embd_dec });
++        }
++        return llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, b.get()) == 0;
++    }
++
+     // [round2_C] ring history of g rows by target position, for rollbacks
+     static constexpr int32_t G_HIST = 1024;
+     std::vector<std::vector<float>>     g_hist;     // [n_seq][G_HIST * n_embd_dec]
+@@ -558,6 +599,9 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+         }
+         llama_memory_seq_rm(llama_get_memory(this->params.ctx_dft), seq_id, std::max<llama_pos>(pos_last, 0), -1);
+         verify_g_rows[seq_id] = 0;
++        verify_is_feat = false;
++        pending_is_feat = false;
++        r4f_def_valid = false;
+         if (pos_last >= 0 && !g_hist.empty() && g_hist_pos[seq_id][pos_last % G_HIST] == pos_last) {
+             pending_pos_last[seq_id] = pos_last;
+             std::memcpy(pending_g_last[seq_id].data(), g_hist[seq_id].data() + (size_t) (pos_last % G_HIST) * n_embd_dec,
+@@ -610,7 +654,12 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+         if (this->params.backend_sampling) {
+             for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+                 llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
+-                llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
++                // [r4f] with p_min <= 0 only the top-1 draft token is used: one argmax instead of a radix top-10
++                if (this->params.p_min <= 0.0f && getenv("LLAMA_R4F_NO_GREEDY_FAST") == nullptr && getenv("LLAMA_R4F_NO_DRAFT_GREEDY") == nullptr) {
++                    llama_sampler_chain_add(chain, llama_sampler_init_greedy());
++                } else {
++                    llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
++                }
+ 
+                 if (!llama_set_sampler(ctx_dft, seq_id, chain)) {
+                     SPC_WRN("backend offload failed for seq_id=%d; using CPU sampler\n", (int) seq_id);
+@@ -642,6 +691,19 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+         verify_g.assign(n_seq, std::vector<float>());
+         verify_pos_first.assign(n_seq, -1);
+         verify_g_rows.assign(n_seq, 0);
++
++        {
++            const char * e = getenv("LLAMA_R4F_E3_MERGE");
++            r4f_merge = (!e || atoi(e) > 0) && n_seq == 1 && params.draft.n_max == 1; // default on
++            r4f_def_g.assign(n_embd_dec, 0.0f);
++            const char * ef = getenv("LLAMA_R4F_E3_FUSEFC");
++            r4f_fuse = r4f_merge && (!ef || atoi(ef) > 0); // default on
++            r4f_def_feat.assign(n_embd_enc, 0.0f);
++            pending_feat_last.assign(n_embd_enc, 0.0f);
++            if (r4f_merge) {
++                SPC_TRC("%s", "r4f: merged draft KV/seed decode enabled\n");
++            }
++        }
+     }
+ 
+     ~common_speculative_impl_draft_eagle3() override {
+@@ -723,6 +785,57 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+             }
+         }
+ 
++        // [r4f] fused path for small single-seq (verify) batches: no encoder graph, no host g rows
++        if (r4f_fuse && n_seq == 1 && i_batch_beg[0] == 0 && i_batch_end[0] == n_tokens - 1 && n_tokens <= 4) {
++            const llama_pos pos_beg = batch_in.tokens[0].pos[0];
++            const llama_pos pending_pos = pending_pos_last[0];
++            bool bridge = false;
++            if (pending_pos >= 0 && pending_pos + 1 == pos_beg) {
++                bridge = pending_pos > llama_memory_seq_pos_max(llama_get_memory(ctx_dft), 0);
++            }
++            if (!bridge) {
++                // a deferred row nobody consumed must not be dropped
++                if (r4f_def_valid && !(r4f_def_pos < pos_beg && r4f_flush_def())) {
++                    r4f_def_valid = false;
++                }
++                const size_t frow = (size_t) n_embd_enc * sizeof(float);
++                verify_feat.resize((size_t) n_tokens * n_embd_enc);
++                std::memcpy(verify_feat.data(), features_buf.data(), frow * n_tokens);
++                std::memcpy(pending_feat_last.data(), features_buf.data() + (size_t) (n_tokens - 1) * n_embd_enc, frow);
++                verify_pos_first[0] = pos_beg;
++                pending_pos_last[0] = batch_in.tokens[n_tokens - 1].pos[0];
++                verify_g_rows[0]    = n_tokens;
++                verify_is_feat      = true;
++                pending_is_feat     = true;
++                if (!g_hist_pos.empty()) {
++                    for (int32_t k = 0; k < n_tokens; ++k) {
++                        const llama_pos p = batch_in.tokens[k].pos[0];
++                        if (p >= 0) { g_hist_pos[0][p % G_HIST] = -1; }
++                    }
++                }
++                if (n_tokens == 2) {
++                    r4f_def_valid   = true;
++                    r4f_def_is_feat = true;
++                    r4f_def_tok     = batch_in.tokens[1].id;
++                    r4f_def_pos     = pos_beg;
++                    std::memcpy(r4f_def_feat.data(), features_buf.data(), frow);
++                } else if (n_tokens > 2) {
++                    batch.clear();
++                    for (int32_t k = 0; k + 1 < n_tokens; ++k) {
++                        const int32_t idx = batch.add(batch_in.tokens[k + 1].id, batch_in.tokens[k].pos[0], 0, false);
++                        batch.set_embd(idx, { features_buf.data() + (size_t) k * n_embd_enc, 1, (size_t) n_embd_enc });
++                    }
++                    if (llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
++                        return false;
++                    }
++                }
++                return true;
++            }
++        }
++        const bool r4f_was_feat = pending_is_feat;
++        verify_is_feat  = false;
++        pending_is_feat = false;
++
+         g_embd_buf.resize((size_t) n_tokens * n_embd_dec);
+ 
+         // llama_process() requires the full encoder batch to fit in n_ubatch.
+@@ -771,6 +884,22 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+         //       update pending_g_last / pending_pos_last to the last row.
+         batch.clear();
+ 
++        // [r4f] a deferred KV row that no draft() consumed (e.g. one-token prefill batches) is decoded now
++        if (r4f_merge && r4f_def_valid) {
++            if (r4f_def_is_feat || !(i_batch_beg[0] >= 0 && r4f_def_pos < batch_in.tokens[i_batch_beg[0]].pos[0])) {
++                if (i_batch_beg[0] >= 0 && r4f_def_pos < batch_in.tokens[i_batch_beg[0]].pos[0]) {
++                    if (!r4f_flush_def()) { return false; }
++                }
++                r4f_def_valid = false;
++            } else {
++                r4f_def_valid = false;
++                if (r4f_def_pos == llama_memory_seq_pos_max(llama_get_memory(ctx_dft), 0) + 1) {
++                    const int32_t ri = batch.add(r4f_def_tok, r4f_def_pos, 0, false);
++                    batch.set_embd(ri, { r4f_def_g.data(), 1, (size_t) n_embd_dec });
++                }
++            }
++        }
++
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             const int32_t beg = i_batch_beg[seq_id];
+             const int32_t end = i_batch_end[seq_id];
+@@ -786,7 +915,7 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+             const llama_pos pending_pos = pending_pos_last[seq_id];
+             if (pending_pos >= 0 && pending_pos + 1 == batch_in.tokens[beg].pos[0]) {
+                 const llama_pos dft_pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id);
+-                if (pending_pos > dft_pos_max) {
++                if (pending_pos > dft_pos_max && !r4f_was_feat) {
+                     const int32_t idx = batch.add(batch_in.tokens[beg].id, pending_pos, seq_id, /*output=*/ false);
+                     batch.set_embd(idx, { pending_g_last[seq_id].data(), 1, (size_t) n_embd_dec });
+                 }
+@@ -819,6 +948,17 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+             std::memcpy(pending_g_last[seq_id].data(), g_embd + (size_t) end * n_embd_dec, row_bytes);
+         }
+ 
++        r4f_def_valid = false;
++        if (r4f_merge && batch.size() == 1) {
++            const auto & bt = batch.tokens[0];
++            r4f_def_valid = true;
++            r4f_def_is_feat = false;
++            r4f_def_tok   = bt.id;
++            r4f_def_pos   = bt.pos[0];
++            std::memcpy(r4f_def_g.data(), bt.embd.data, (size_t) n_embd_dec * sizeof(float));
++            batch.clear();
++        }
++
+         if (batch.size() > 0) {
+             const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+             if (rc != 0) {
+@@ -860,6 +1000,33 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+ 
+             llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, pending_pos_last[seq_id], -1);
+ 
++            if (r4f_merge) {
++                const llama_pos sp = pending_pos_last[seq_id];
++                bool use_def = r4f_def_valid && r4f_def_pos < sp &&
++                    r4f_def_pos == llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id) + 1;
++                if (use_def && r4f_def_is_feat != pending_is_feat) {
++                    r4f_flush_def();
++                    use_def = false;
++                }
++                const float * pdata = pending_is_feat ? pending_feat_last.data() : pending_g_last[seq_id].data();
++                const size_t  pw    = pending_is_feat ? (size_t) n_embd_enc : (size_t) n_embd_dec;
++                if (use_def) {
++                    const int32_t ri = batch.add(r4f_def_tok, r4f_def_pos, seq_id, false);
++                    batch.set_embd(ri, { r4f_def_is_feat ? r4f_def_feat.data() : r4f_def_g.data(), 1, pw });
++                }
++                r4f_seed_idx = batch.add(dp.id_last, sp, seq_id, true);
++                batch.set_embd(r4f_seed_idx, { pdata, 1, pw });
++                r4f_dummy_pos = -1;
++                if (!use_def) {
++                    // throw-away row (removed right after the decode) keeps the batch at 2 rows / 1 output
++                    r4f_dummy_pos = sp + 1;
++                    const int32_t di = batch.add(dp.id_last, r4f_dummy_pos, seq_id, false);
++                    batch.set_embd(di, { pdata, 1, pw });
++                }
++                r4f_def_valid = false;
++                continue;
++            }
++
+             const int32_t idx = batch.add(dp.id_last, pending_pos_last[seq_id], seq_id, true);
+             batch.set_embd(idx, { pending_g_last[seq_id].data(), 1, (size_t) n_embd_dec });
+         }
+@@ -873,6 +1040,11 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+             SPC_ERR("llama_process returned %d\n", ret);
+             return;
+         }
++        if (r4f_merge && r4f_dummy_pos >= 0) {
++            for (llama_seq_id q = 0; q < (llama_seq_id) n_seq; ++q) {
++                llama_memory_seq_rm(llama_get_memory(ctx_dft), q, r4f_dummy_pos, -1);
++            }
++        }
+ 
+         int i = 0;
+ 
+@@ -888,9 +1060,10 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+ 
+                 auto * smpl = smpls[seq_id].get();
+ 
+-                common_sampler_sample(smpl, ctx_dft, i_batch, true);
++                const int32_t i_s = (r4f_merge && i == 0) ? r4f_seed_idx : i_batch;
++                common_sampler_sample(smpl, ctx_dft, i_s, true);
+                 // pre-norm hidden state of this position becomes g_embd for the next step
+-                const float * prenorm = llama_get_embeddings_nextn_ith(ctx_dft, i_batch);
++                const float * prenorm = llama_get_embeddings_nextn_ith(ctx_dft, i_s);
+                 ++i_batch;
+ 
+                 const auto * cur_p = common_sampler_get_candidates(smpl, true);
+@@ -966,6 +1139,12 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+ 
+         const int32_t i_g = std::min<int32_t>(n_accepted, n_rows - 1);
+         pending_pos_last[seq_id] = verify_pos_first[seq_id] + i_g;
++        if (verify_is_feat) {
++            std::memcpy(pending_feat_last.data(), verify_feat.data() + (size_t) i_g * n_embd_enc, (size_t) n_embd_enc * sizeof(float));
++            pending_is_feat = true;
++            return;
++        }
++        pending_is_feat = false;
+         std::memcpy(pending_g_last[seq_id].data(),
+                     verify_g[seq_id].data() + (size_t) i_g * n_embd_dec,
+                     (size_t) n_embd_dec * sizeof(float));
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 2e2f9c036..aa4a64af4 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2097,6 +2097,14 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
+         ggml_backend_buffer_is_host(t->buffer);
+ }
+ 
++// [r4f] LLAMA_R4F_ASYNC_INPUTS (default on, =0 disables): user inputs of a split are uploaded with async copies on the split backend's stream
++// and one synchronize after the loop, instead of one blocking copy (memcpy + stream sync) per input tensor
++static bool r4f_async_inputs() {
++    static const bool v = [] { const char * e = getenv("LLAMA_R4F_ASYNC_INPUTS"); return !e || atoi(e) > 0; }(); // default on
++    return v;
++}
++static thread_local bool r4f_inputs_pending = false;
++
+ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
+     const int split_backend_id = split->backend_id;
+     ggml_backend_t split_backend = sched->backends[split_backend_id];
+@@ -2115,11 +2123,20 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+ 
+     if (input->flags & GGML_TENSOR_FLAG_INPUT) {
+         // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
+-        if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
++        if (r4f_inputs_pending) {
++            // [r4f] already synchronized before the first async input copy of this split
++        } else if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
+         } else {
+             ggml_backend_synchronize(split_backend);
+         }
++        if (r4f_async_inputs() && split_backend->iface.set_tensor_async && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
++                ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy) && input->data && input_cpy->buffer &&
++                ggml_nbytes(input) == ggml_nbytes(input_cpy)) {
++            ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
++            r4f_inputs_pending = true;
++            return;
++        }
+         ggml_backend_tensor_copy(input, input_cpy);
+         return;
+     }
+@@ -2239,6 +2256,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+                 ggml_backend_sched_copy_input(sched, split, input);
+             }
+         }
++        if (r4f_inputs_pending) {
++            // the host input buffers may be rewritten by the caller as soon as compute returns
++            ggml_backend_synchronize(split_backend);
++            r4f_inputs_pending = false;
++        }
+         // after the copies above, which may read host memory reused by the copies of the next split
+         // before the weights, whose copy callback may queue large uploads
+         ggml_backend_sched_prefetch_inputs(sched, split_id);
+diff --git a/ggml/src/ggml-cuda/argmax.cu b/ggml/src/ggml-cuda/argmax.cu
+index 51967c667..40cdcf62e 100644
+--- a/ggml/src/ggml-cuda/argmax.cu
++++ b/ggml/src/ggml-cuda/argmax.cu
+@@ -66,7 +66,81 @@ static __global__ void argmax_f32(const float * __restrict__ x, int32_t * __rest
+     }
+ }
+ 
++// [r4f] wide rows (e.g. a 262144-entry vocab): split each row over many blocks, then reduce the partials.
++// Ties resolve to the smallest column (first maximum).
++static __device__ __forceinline__ void argmax_merge(float & mv, int & mi, const float v, const int i) {
++    if (v > mv || (v == mv && (unsigned) i < (unsigned) mi)) { mv = v; mi = i; }
++}
++
++static __global__ void argmax_f32_part(const float * __restrict__ x, float * __restrict__ pv, int * __restrict__ pi,
++                                       const int64_t ncols, const int nparts) {
++    const int64_t row  = blockIdx.y;
++    const int     part = blockIdx.x;
++    const int64_t chunk = (ncols + nparts - 1) / nparts;
++    const int64_t c0 = part * chunk;
++    const int64_t c1 = min(ncols, c0 + chunk);
++    const float * rowx = x + row * ncols;
++    float mv = -INFINITY; int mi = -1;
++    for (int64_t col = c0 + threadIdx.x; col < c1; col += blockDim.x) {
++        argmax_merge(mv, mi, rowx[col], (int) col);
++    }
++#pragma unroll
++    for (int offset = WARP_SIZE/2; offset > 0; offset >>= 1) {
++        const float v = __shfl_xor_sync(0xFFFFFFFF, mv, offset, WARP_SIZE);
++        const int   i = __shfl_xor_sync(0xFFFFFFFF, mi, offset, WARP_SIZE);
++        argmax_merge(mv, mi, v, i);
++    }
++    __shared__ float sv[32];
++    __shared__ int   si[32];
++    const int lane = threadIdx.x % WARP_SIZE, warp = threadIdx.x / WARP_SIZE, nw = blockDim.x / WARP_SIZE;
++    if (lane == 0) { sv[warp] = mv; si[warp] = mi; }
++    __syncthreads();
++    if (warp == 0) {
++        mv = lane < nw ? sv[lane] : -INFINITY; mi = lane < nw ? si[lane] : -1;
++#pragma unroll
++        for (int offset = WARP_SIZE/2; offset > 0; offset >>= 1) {
++            const float v = __shfl_xor_sync(0xFFFFFFFF, mv, offset, WARP_SIZE);
++            const int   i = __shfl_xor_sync(0xFFFFFFFF, mi, offset, WARP_SIZE);
++            argmax_merge(mv, mi, v, i);
++        }
++        if (lane == 0) { pv[row * nparts + part] = mv; pi[row * nparts + part] = mi; }
++    }
++}
++
++static __global__ void argmax_f32_final(const float * __restrict__ pv, const int * __restrict__ pi, int32_t * __restrict__ dst, const int nparts) {
++    const int64_t row = blockIdx.x;
++    float mv = -INFINITY; int mi = -1;
++    for (int k = threadIdx.x; k < nparts; k += WARP_SIZE) {
++        argmax_merge(mv, mi, pv[row * nparts + k], pi[row * nparts + k]);
++    }
++#pragma unroll
++    for (int offset = WARP_SIZE/2; offset > 0; offset >>= 1) {
++        const float v = __shfl_xor_sync(0xFFFFFFFF, mv, offset, WARP_SIZE);
++        const int   i = __shfl_xor_sync(0xFFFFFFFF, mi, offset, WARP_SIZE);
++        argmax_merge(mv, mi, v, i);
++    }
++    if (threadIdx.x == 0) {
++        dst[row] = mi < 0 ? 0 : mi;
++    }
++}
++
+ void ggml_cuda_argmax(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    {
++        const ggml_tensor * src0 = dst->src[0];
++        const int64_t ne00  = src0->ne[0];
++        static const bool r4f_off = getenv("LLAMA_R4F_NO_FAST_ARGMAX") != nullptr;
++        if (!r4f_off && ne00 >= 16384 && src0->type == GGML_TYPE_F32 && ggml_is_contiguous(src0)) {
++            const int64_t nrows  = ggml_nrows(src0);
++            const int     nparts = (int) std::min<int64_t>(128, (ne00 + 2047) / 2048);
++            ggml_cuda_pool_alloc<float> pv(ctx.pool(), nrows * nparts);
++            ggml_cuda_pool_alloc<int>   pi(ctx.pool(), nrows * nparts);
++            cudaStream_t stream = ctx.stream();
++            argmax_f32_part<<<dim3(nparts, nrows, 1), 256, 0, stream>>>((const float *) src0->data, pv.get(), pi.get(), ne00, nparts);
++            argmax_f32_final<<<dim3(nrows, 1, 1), WARP_SIZE, 0, stream>>>(pv.get(), pi.get(), (int32_t *) dst->data, nparts);
++            return;
++        }
++    }
++
+     const ggml_tensor * src0 = dst->src[0];
+ 
+     GGML_ASSERT(src0->type == GGML_TYPE_F32);
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index cf44ab4f5..9f536e1b6 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -716,6 +716,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+             if (!gqa_opt_applies && Q->ne[1] == 1) {
+                 return BEST_FATTN_KERNEL_VEC;
+             }
++            // [r4f] LLAMA_R4F_FA_VEC2=1: 2-token decode batches (speculative verify) on the vector kernel too
++            static const bool r4f_vec2 = [] { const char * e = getenv("LLAMA_R4F_FA_VEC2"); return e && atoi(e) > 0; }();
++            if (r4f_vec2 && cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 2 && Q->ne[3] == 1 && K->ne[1] < 8192) {
++                return BEST_FATTN_KERNEL_VEC;
++            }
+         }
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index a1ec0504b..1ce33780e 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2231,11 +2231,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+         return -1;
+     }
+ 
++    // [r4f] an eagle3 decoder batch may carry the raw target features (encoder width): fc runs inside the decoder graph
++    bool r4f_feat = false;
+     if (batch_inp.n_embd > 0 && batch_inp.n_embd != batch_inp.n_embd_inp) {
++        if (model.arch == LLM_ARCH_EAGLE3 && batch_inp.n_embd == batch_inp.n_embd_inp_enc) {
++            r4f_feat = true;
++        } else {
+         LLAMA_LOG_ERROR("%s: embd row width %zu does not match the decoder input %zu\n",
+                 __func__, batch_inp.n_embd, batch_inp.n_embd_inp);
+         return -1;
++        }
+     }
++    cparams.r4f_feat_input = r4f_feat;
+ 
+     const bool has_embd_row = !batch_inp.tokens.empty() && batch_inp.tokens[0].embd_row >= 0;
+     if (has_embd_row && !supports_embd_row()) {
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 685d94198..e597651f9 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -36,6 +36,7 @@ struct llama_cparams {
+     bool lm_full = false;         // [round2_C] use all lm_head rows in hot-vocab mode
+     bool embeddings_nextn;        // also extract the hidden state before the final output norm
+     bool embeddings_nextn_masked; // extract for only rows where batch.logits != 0
++    bool r4f_feat_input = false;  // [r4f] eagle3 decoder batch carries raw target features (fc applied in-graph)
+     bool causal_attn;
+     bool offload_kqv;
+     bool flash_attn;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 81d2da659..c5319e985 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -200,6 +200,7 @@ bool llm_graph_input_embd::can_reuse(const llm_graph_params & params) {
+ 
+     res &= (!params.ubatch.token) || (tokens && tokens->ne[0] == params.ubatch.n_tokens);
+     res &= (!params.ubatch.embd)  || (embd   &&   embd->ne[1] == params.ubatch.n_tokens);
++    res &= (!params.ubatch.embd)  || (r4f_feat == params.cparams.r4f_feat_input);
+     res &= (!mixed_tokens) || mixed_tokens->ne[0] == llm_graph_n_tok_rows(params.ubatch);
+     res &= (!mixed_embd)   || mixed_embd->ne[1]   == params.ubatch.n_tokens;
+     res &= (!scale_rows) || scale_rows->ne[1] == params.ubatch.n_tokens;
+@@ -4459,7 +4460,15 @@ void llm_graph_context::build_sampling() const {
+     GGML_ASSERT(res->t_logits != nullptr && "missing t_logits tensor");
+ 
+     // the padding row gives the chains without a row of the ubatch a valid input, even with no output at all
+-    ggml_tensor * logits_t = ggml_pad(ctx0, res->t_logits, 0, 1, 0, 0);
++    // [r4f] the padding row only serves chains without a row; when every chain has one, skip the full-logits copy
++    bool r4f_all_active = getenv("LLAMA_R4F_NO_PAD_SKIP") == nullptr;
++    for (const auto & entry : samplers) {
++        const auto it = sampling_rows.find(entry.first);
++        if (it == sampling_rows.end() || it->second.size() < cparams.n_outputs_max_per_seq) {
++            r4f_all_active = false;
++        }
++    }
++    ggml_tensor * logits_t = r4f_all_active ? res->t_logits : ggml_pad(ctx0, res->t_logits, 0, 1, 0, 0);
+ 
+     for (const auto & entry : samplers) {
+         if (entry.second->iface->backend_reset) {
+@@ -4493,6 +4502,13 @@ void llm_graph_context::build_sampling() const {
+             assert(sampler->iface->backend_apply);
+             sampler->iface->backend_apply(sampler, ctx0, gf, &data);
+ 
++            // [r4f] a chain that only selects a token (e.g. [logit_bias] + greedy) leaves data.logits as the full (biased) row:
++            // do not output it (a full-vocab D2H copy per row and a 262k-entry CPU candidate fill for nothing)
++            if (data.sampled != nullptr && data.candidates == nullptr && data.probs == nullptr &&
++                    getenv("LLAMA_R4F_KEEP_RAW_SAMPLED_LOGITS") == nullptr) {
++                data.logits = nullptr;
++            }
++
+             if (data.sampled     != nullptr) { res->t_sampling_all.push_back(data.sampled);     }
+             if (data.probs       != nullptr) { res->t_sampling_all.push_back(data.probs);       }
+             if (data.logits      != nullptr) { res->t_sampling_all.push_back(data.logits);      }
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index dd259821d..91e1f6223 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -150,6 +150,8 @@ public:
+ 
+     float scale_tok = 1.0f;
+ 
++    bool r4f_feat = false; // [r4f] embd holds raw eagle3 target features
++
+     const int64_t n_embd = 0;
+ };
+ 
+diff --git a/src/models/eagle3.cpp b/src/models/eagle3.cpp
+index 036ffeadb..d612e8e3f 100644
+--- a/src/models/eagle3.cpp
++++ b/src/models/eagle3.cpp
+@@ -170,18 +170,28 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
+         tok_embd = model_other->tok_embd;
+     }
+ 
+-    auto inp = std::make_unique<llm_graph_input_embd>(n_embd);
++    const bool r4f_feat = cparams.r4f_feat_input;
++    const int64_t n_embd_in = r4f_feat ? (int64_t) hparams.n_embd_inp_enc() : n_embd;
++    auto inp = std::make_unique<llm_graph_input_embd>(n_embd_in);
++    inp->r4f_feat = r4f_feat;
+ 
+     inp->tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+     ggml_set_input(inp->tokens);
+ 
+-    inp->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd, n_tokens);
++    inp->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd_in, n_tokens);
+     ggml_set_input(inp->embd);
+ 
+     ggml_tensor * inp_embd = ggml_get_rows(ctx0, tok_embd, inp->tokens);
+     cb(inp_embd, "inp_embd", -1);
+ 
+     ggml_tensor * inp_g = inp->embd;
++    if (r4f_feat) {
++        // [r4f] the encoder (optional norm + fc) on the raw target features, as in graph<true>
++        if (hparams.norm_before_fc) {
++            inp_g = build_norm(inp_g, model.output_norm_enc, NULL, LLM_NORM_RMS, -1);
++        }
++        inp_g = build_lora_mm(model.fc, inp_g);
++    }
+     cb(inp_g, "inp_g_embeddings", -1);
+ 
+     res->add_input(std::move(inp));
+@@ -254,6 +264,13 @@ llama_model_eagle3::graph<false>::graph(const llm_graph_params & params) : llm_g
+             return;
+         }
+ 
++        // [r4f] mixed batches (KV-only rows + output rows, LLAMA_R4F_E3_MERGE): keep only the output rows from here on
++        if (n_outputs < n_tokens) {
++            ggml_tensor * inp_out_ids = build_inp_out_ids();
++            cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
++            inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
++        }
++
+         // Add residual and update it
+         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);

@@ -1,0 +1,8 @@
+chat_on,422.5,1.0,2420,15157,True,"r2b_k101_v131072.gguf","-ngl 99 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64",""
+chat_off,421.6,0.8,2395,15160,True,"r2b_k101_v131072.gguf","-ngl 99 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64","LLAMA_R4F_NO_ADD_NORM=1"
+nocut_on,314.2,1.2,906,15396,True,"sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf","-ngl 99 -cmoe -lm none --moe-cache-cpu-share 0 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64 --moe-cache-mib 12500",""
+nocut_off,314.3,0.1,907,15396,True,"sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf","-ngl 99 -cmoe -lm none --moe-cache-cpu-share 0 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64 --moe-cache-mib 12500","LLAMA_R4F_NO_ADD_NORM=1"
+id_chat_on,421.7,0.0,1930,15138,True,"r2b_k101_v131072.gguf","-ngl 99 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64",""
+id_chat_off,419.5,0.0,1950,15138,True,"r2b_k101_v131072.gguf","-ngl 99 -bs --spec-type draft-eagle3 -md models/r4e_A_v32_q4p.gguf -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64","LLAMA_R4F_NO_ADD_NORM=1"
+id_full_on,258.8,0.0,1062,15558,True,"sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf","-ngl 99 -cmoe -lm none --moe-cache-cpu-share 0 -bs --moe-cache-mib 13000",""
+id_full_off,263.6,0.0,1066,15558,True,"sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf","-ngl 99 -cmoe -lm none --moe-cache-cpu-share 0 -bs --moe-cache-mib 13000","LLAMA_R4F_NO_ADD_NORM=1"

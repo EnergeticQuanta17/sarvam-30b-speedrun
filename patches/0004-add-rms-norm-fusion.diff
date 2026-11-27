@@ -1,0 +1,130 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 8152614b6..d712b17fb 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4541,6 +4541,14 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+         }
+     }
+ 
++    // [r4f] residual add -> rms_norm -> mul (the norm output used only by the mul; the add output may have other users)
++    if (node->op == GGML_OP_ADD && i + 2 < cgraph->n_nodes &&
++            cgraph->nodes[i + 1]->op == GGML_OP_RMS_NORM && cgraph->nodes[i + 1]->src[0] == node &&
++            ggml_cuda_can_fuse(cgraph, i + 1, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {}) &&
++            ggml_cuda_op_add_rms_norm_mul_q8(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2])) {
++        return 2;
++    }
++
+     // multi-(add or mul)
+     if (node->op == GGML_OP_ADD || node->op == GGML_OP_MUL) {
+         int     n_fuse = 0;
+diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
+index 29ac364a0..913633858 100644
+--- a/ggml/src/ggml-cuda/norm.cu
++++ b/ggml/src/ggml-cuda/norm.cu
+@@ -732,6 +732,92 @@ static __global__ void __launch_bounds__(1024, 1) rms_norm_mul_q8_f32(const floa
+     }
+ }
+ 
++// [r4f] residual add + rms_norm * mul + q8_1: x = a + b is written to add_dst (the residual stream) and normalized in the
++// same kernel (same arithmetic as k_bin_bcast add followed by rms_norm_mul_q8_f32)
++static __global__ void __launch_bounds__(1024, 1) add_rms_norm_mul_q8_f32(const float * a, const float * b, float * add_dst,
++        float * dst, const float * mul, block_q8_1 * q8, const int ncols, const float eps) {
++    ggml_cuda_pdl_lc();
++    const int row = blockIdx.x;
++    const int tid = threadIdx.x;
++    extern __shared__ float s_sum[];
++    ggml_cuda_pdl_sync();
++    const int64_t off = (int64_t) row*ncols;
++    const float4 av = ((const float4 *) (a + off))[tid];
++    const float4 bv = ((const float4 *) (b + off))[tid];
++    const float4 xs = make_float4(av.x + bv.x, av.y + bv.y, av.z + bv.z, av.w + bv.w);
++    ((float4 *) (add_dst + off))[tid] = xs;
++    float * dstc = dst + off;
++    float tmp = 0.0f;
++    tmp += xs.x*xs.x + xs.y*xs.y + xs.z*xs.z + xs.w*xs.w;
++    tmp = block_reduce<block_reduce_method::SUM, 1024>(tmp, s_sum);
++    const float scale = rsqrtf(tmp / ncols + eps);
++    float4 r = make_float4(scale*xs.x, scale*xs.y, scale*xs.z, scale*xs.w);
++    const float4 m = ((const float4 *) mul)[tid];
++    r.x *= m.x;
++    r.y *= m.y;
++    r.z *= m.z;
++    r.w *= m.w;
++    ((float4 *) dstc)[tid] = r;
++
++    float amax = fmaxf(fmaxf(fabsf(r.x), fabsf(r.y)), fmaxf(fabsf(r.z), fabsf(r.w)));
++#pragma unroll
++    for (int o = 1; o < 8; o <<= 1) {
++        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, o, WARP_SIZE));
++    }
++    const float d = amax / 127.0f;
++    const int8_t q0 = amax == 0.0f ? 0 : roundf(r.x / d);
++    const int8_t q1 = amax == 0.0f ? 0 : roundf(r.y / d);
++    const int8_t q2 = amax == 0.0f ? 0 : roundf(r.z / d);
++    const int8_t q3 = amax == 0.0f ? 0 : roundf(r.w / d);
++    int sum = (int) q0 + (int) q1 + (int) q2 + (int) q3;
++#pragma unroll
++    for (int o = 1; o < 8; o <<= 1) {
++        sum += __shfl_xor_sync(0xFFFFFFFF, sum, o, WARP_SIZE);
++    }
++    block_q8_1 * yb = q8 + (int64_t) row*(ncols/QK8_1) + tid/8;
++    char4 qv;
++    qv.x = q0; qv.y = q1; qv.z = q2; qv.w = q3;
++    *((char4 *) (yb->qs + (tid%8)*4)) = qv;
++    if (tid % 8 == 0) {
++        yb->ds = make_half2(d, d * sum);
++    }
++}
++
++bool ggml_cuda_op_add_rms_norm_mul_q8(ggml_backend_cuda_context & ctx, ggml_tensor * add, ggml_tensor * norm, ggml_tensor * mul_tensor) {
++    static const bool disabled = getenv("LLAMA_R4F_NO_ADD_NORM") != nullptr || getenv("GGML_CUDA_NO_NORM_Q8") != nullptr;
++    if (disabled) {
++        return false;
++    }
++    const ggml_tensor * a = add->src[0];
++    const ggml_tensor * b = add->src[1];
++    const ggml_tensor * mul_src = mul_tensor->src[0] == norm ? mul_tensor->src[1] : mul_tensor->src[0];
++    const int64_t ncols = add->ne[0];
++    const int64_t nrows = add->ne[1];
++    if (add->type != GGML_TYPE_F32 || a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || norm->type != GGML_TYPE_F32 ||
++            mul_tensor->type != GGML_TYPE_F32 || mul_src->type != GGML_TYPE_F32 ||
++            ncols != 4096 || nrows < 1 || nrows > 8 || add->ne[2] != 1 || add->ne[3] != 1 ||
++            !ggml_are_same_shape(a, add) || !ggml_are_same_shape(b, add) ||
++            !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(add) || !ggml_is_contiguous(mul_tensor) ||
++            mul_src->ne[0] != ncols || ggml_nrows(mul_src) != 1 || !ggml_is_contiguous(mul_src) ||
++            !ggml_cuda_is_aligned(a, 16) || !ggml_cuda_is_aligned(b, 16) || !ggml_cuda_is_aligned(add, 16) ||
++            !ggml_cuda_is_aligned(mul_src, 16) || !ggml_cuda_is_aligned(mul_tensor, 16)) {
++        return false;
++    }
++    if (ctx.q8c_buf == nullptr) {
++        return false; // allocated by the first rms_norm_mul_q8 (outside capture)
++    }
++    float eps = 0.0f;
++    memcpy(&eps, norm->op_params, sizeof(float));
++    const ggml_cuda_kernel_launch_params launch_params{ dim3(nrows, 1, 1), dim3(1024, 1, 1), 32 * sizeof(float), ctx.stream() };
++    ggml_cuda_kernel_launch(add_rms_norm_mul_q8_f32, launch_params,
++        (const float *) a->data, (const float *) b->data, (float *) add->data, (float *) mul_tensor->data,
++        (const float *) mul_src->data, (block_q8_1 *) ctx.q8c_buf, (int) ncols, eps);
++    ctx.q8c_src  = mul_tensor;
++    ctx.q8c_data = mul_tensor->data;
++    ctx.q8c_rows = nrows;
++    return true;
++}
++
+ // returns true if the fused norm+q8 kernel was used
+ static bool rms_norm_mul_q8_try(ggml_backend_cuda_context & ctx, const ggml_tensor * x, const ggml_tensor * mul_src,
+         ggml_tensor * mul_tensor, const float eps) {
+diff --git a/ggml/src/ggml-cuda/norm.cuh b/ggml/src/ggml-cuda/norm.cuh
+index 95618df5f..61b138c84 100644
+--- a/ggml/src/ggml-cuda/norm.cuh
++++ b/ggml/src/ggml-cuda/norm.cuh
+@@ -8,6 +8,9 @@ void ggml_cuda_op_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul_tensor);
+ 
++// [r4f] add + rms_norm * mul + q8_1 in one kernel; returns false if not applicable
++bool ggml_cuda_op_add_rms_norm_mul_q8(ggml_backend_cuda_context & ctx, ggml_tensor * add, ggml_tensor * norm, ggml_tensor * mul_tensor);
++
+ void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scale_tensor);
+ 
+ void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,

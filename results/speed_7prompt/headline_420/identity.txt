@@ -1,0 +1,5 @@
+n_e3_r4f vs c_e3_r2c2: identical 7/7 
+na_e3_r4f vs a_e3_r2c2: identical 7/7 
+na_e3_r4f vs c_e3_r2c2: identical 7/7 
+na_e3_r4f vs c_ns_r2c2:   en_chat_1: differs at char 307/1096   en_chat_2: differs at char 99/1064   hi_chat_1: differs at char 239/924   hi_chat_2: differs at char 1/780   en_hi_mt: differs at char 77/1083   code_py: differs at char 56/504   rewrite_edit: differs at char 168/1130 identical 0/7 
+c_e3_r2c2_end vs c_e3_r2c2: identical 7/7 

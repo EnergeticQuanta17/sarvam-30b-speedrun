@@ -1,0 +1,8 @@
+stock_mmap -> 13000
+stock_lmnone -> 13000
+r4f_full -> 13000
+r4f_full_e3A -> 12500
+r4f_v128k -> 13400
+r4f_v128k_e3A -> 12900
+r4f_hot96_m8 -> 13000
+r4f_hot128_m6_e3A -> 12500
