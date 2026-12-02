@@ -5,6 +5,7 @@
 #   7. compare the output hashes with results/reference/chat_only_7prompt.json
 # Every step is skipped when its output already exists, so the script can be re-run after a failure.
 # Env: see scripts/config.sh. Extra: SKIP_CHECKS=1, SKIP_BENCH=1, BENCH112=1 (also run the 112-prompt benchmark),
+#      TWOBIT=1 (also download the 2-bit IQ2_M file, 11 GB, and benchmark it; with BENCH112=1 on the 112-prompt set too),
 #      JOBS (build parallelism).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -88,5 +89,17 @@ $PY "$HERE/bench/check_reference.py" "$RESULTS_DIR/$TAG.json" "$REPO/results/ref
 if [ "${BENCH112:-0}" = 1 ]; then
   REPS=3 NPRED=512 bash "$HERE/bench/bench_server.sh" "$CHAT_GGUF" chat_only_112p "$CHAT_ARGS" \
     --prompts "$HERE/bench/speed112.jsonl" --extra '{"ignore_eos": false}'
+fi
+if [ "${TWOBIT:-0}" = 1 ]; then
+  if [ ! -f "$TWOBIT_GGUF" ]; then
+    say "downloading the 2-bit file $TWOBIT_REPO/$TWOBIT_FILE (11.0 GB)"
+    curl -fL --retry 5 -C - -o "$TWOBIT_GGUF.part" "https://huggingface.co/$TWOBIT_REPO/resolve/main/$TWOBIT_FILE" && mv "$TWOBIT_GGUF.part" "$TWOBIT_GGUF"
+  fi
+  [ "$(sha256_of "$TWOBIT_GGUF")" = "$TWOBIT_SHA256" ] || say "WARNING: 2-bit file sha256 differs from the one used for the published numbers"
+  REPS=3 NPRED=256 bash "$HERE/bench/bench_server.sh" "$TWOBIT_GGUF" two_bit_7p "$TWOBIT_ARGS"
+  if [ "${BENCH112:-0}" = 1 ]; then
+    REPS=3 NPRED=512 bash "$HERE/bench/bench_server.sh" "$TWOBIT_GGUF" two_bit_112p "$TWOBIT_ARGS" \
+      --prompts "$HERE/bench/speed112.jsonl" --extra '{"ignore_eos": false}'
+  fi
 fi
 say "done. Results in $RESULTS_DIR (published numbers: README.md, results/)"

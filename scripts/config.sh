@@ -21,6 +21,13 @@ HF_MODEL_REPO=${HF_MODEL_REPO:-sarvamai/sarvam-30b-gguf}
 OFFICIAL_DIR=${OFFICIAL_DIR:-$MODELS_DIR/sarvam-30b-gguf}
 OFFICIAL_GGUF=${OFFICIAL_GGUF:-$OFFICIAL_DIR/sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf}
 
+# 2-bit build (the headline): IQ2_M of the whole model, all 128 experts, full vocabulary, 11.0 GB. Fits on a 16 GB card.
+# Hosted on Hugging Face by Aaravomega (quantized from Sarvam's weights with an Indic importance matrix).
+TWOBIT_REPO=${TWOBIT_REPO:-Aaravomega/sarvam-30b-GGUF-IQ2_M-IQ1_M}
+TWOBIT_FILE=${TWOBIT_FILE:-sarvam-30b-IQ2_M-indic.gguf}
+TWOBIT_GGUF=${TWOBIT_GGUF:-$MODELS_DIR/$TWOBIT_FILE}
+TWOBIT_SHA256=1ad85a98059d2ecca142a3d54eb67bd5d6c6dab03fe60a286baf6cef509d4992   # 11,045,053,408 bytes
+
 # Chat-only build: made by prune/slice_gguf.py from the official file
 CHAT_GGUF=${CHAT_GGUF:-$MODELS_DIR/chat_only_k101_v128k.gguf}
 CHAT_SHA256=ac6a5591683744d2a7b581c90b8953b2b076de9287f328d8a813a2530a5e3ee3
@@ -37,6 +44,7 @@ THREADS=${THREADS:-16}
 BASE_ARGS="-c 8192 -np 1 -fa on --jinja --seed 0 -t $THREADS --reasoning-budget 0"
 E3_ARGS="--spec-type draft-eagle3 -md $DRAFT_GGUF -ngld 99 --spec-draft-n-max 1 --spec-draft-n-ubatch 64"
 CHAT_ARGS="-ngl 99 -bs $E3_ARGS"
+TWOBIT_ARGS="-ngl 99 -bs $E3_ARGS"                           # same engine and draft head as the chat-only build
 # nothing cut: experts stay in pinned host RAM, a 12.5 GB GPU expert cache holds the hot ones
 CACHE_MIB=${CACHE_MIB:-12500}
 NOCUT_ARGS="-ngl 99 -cmoe -lm none --moe-cache-cpu-share 0 --moe-cache-mib $CACHE_MIB -bs $E3_ARGS"
