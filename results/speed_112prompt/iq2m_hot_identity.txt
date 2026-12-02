@@ -1,0 +1,5 @@
+== iq2m_hot128_nodraft vs no-hot
+identical 105/105
+== iq2m_hot128_draft vs no-hot
+  he_46: differs at char 174/1609
+identical 56/105
