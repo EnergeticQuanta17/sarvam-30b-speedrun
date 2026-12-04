@@ -9,11 +9,11 @@ Sarvam's official 4-bit file (Q4_K_M, 19.6 GB) does not fit in 16 GB. Three setu
 - **2-bit (headline): 432 tokens/s.** An IQ2_M file of the whole model (all 128 experts, full vocabulary, 11.0 GB) on the
   patched engine with the draft head. Everything fits on the GPU, with ~5 GB left for conversations.
 - **Nothing cut, 4-bit: 310 tokens/s.** The official file as it is. Expert weights stay in pinned host RAM and a GPU
-  cache holds the busy ones. Every speed-up in it is lossless.
+  cache holds the busy ones, at the same quality.
 - **Chat-only build, 4-bit: 414 tokens/s.** Keeps 101 of 128 experts per MoE layer and 131,072 of 262,144 output rows of
   the official file, so it fits on the GPU. It loses coding and maths (see the table below); the 2-bit file replaced it.
 
-Blog post: coming soon. Full research log: [docs/REPORT.md](docs/REPORT.md).
+Blog post: coming soon.
 
 ## Results
 
@@ -29,15 +29,15 @@ twice; real user questions, FLORES translations, English/Hindi chat, rewrites; n
 | nothing cut: patches + pinned expert cache + draft head | official Q4_K_M | 309.5 | 15,396 |
 | 2-bit: stock llama.cpp, all on GPU | IQ2_M (11.0 GB) | 320.0 | 10,798 |
 | 2-bit: patches, no draft head | IQ2_M | 343.8 | 10,798 |
-| 2-bit: patches + hot-vocab trick, no draft head (identical text) | IQ2_M | 384.1 | 10,805 |
+| 2-bit: patches + hot-vocab trick, no draft head (identical text) | IQ2_M | 384.3 | 10,805 |
 | **2-bit: patches + draft head (headline)** | IQ2_M | **432.2** | 11,074 |
 | chat-only build: patches + draft head | sliced (15.45 GB) | 413.9 | 15,148 |
 
-Every row, with all-prompt / non-code / code splits: `results/speed_112prompt/summary_105_dedup.csv` (recomputed by one
-script; it lands within 0.5% of the numbers above, which the blog averaged slightly differently).
+Every row, with all-prompt / non-code / code splits: `results/speed_112prompt/summary_105_dedup.csv`. Each prompt's
+3 reps are averaged first, the 7 prompts listed twice count once, then the prompts are averaged (these are the blog's numbers).
 
 - **Draft head:** it changes speed only. The text is decided by the main model's own check of each guessed token.
-  Guessing more than one token ahead is slower on this MoE model (2-bit: 432 / 415 / 366 / 320 / 292 tok/s for 1-5 ahead),
+  Guessing more than one token ahead is slower on this MoE model (2-bit: 432 / 416 / 368 / 322 / 295 tok/s for 1-5 ahead),
   because every extra checked token can pick different experts (checking 4 tokens costs 1.43x one step).
 - **Hot-vocab trick with the draft head** on the 2-bit file: under 2% faster on chat, 18% slower on code, and not
   byte-identical, so the headline leaves it out (`results/speed_112prompt/iq2m_hot_identity.txt`).
@@ -69,7 +69,7 @@ Same patched engine. Greedy, reasoning off.
 | tool calls | 200 prompts, fully right | 119 | 129 | 120 |
 
 The chat-only expert list was picked with chat, translation and tool-call text, no code; code is what broke (all experts but
-128k rows: HumanEval 56.7%; 101 experts with all rows: 3.0%). Details: `results/quality/`, `docs/REPORT.md`.
+128k rows: HumanEval 56.7%; 101 experts with all rows: 3.0%). Details: `results/quality/`.
 
 ## Many users
 
@@ -134,7 +134,6 @@ The flags are the ones used for the measurements (`scripts/config.sh`).
 | `prune/` | expert keep list, output-row list, `slice_gguf.py` (cuts the chat-only file, checks sha256 `ac6a5591…3ee3`) |
 | `scripts/` | `reproduce.sh`, server scripts, `config.sh`; `bench/` benchmark client and prompt sets; `eval/` code, GSM8K and multi-user clients |
 | `results/` | small summaries: speed CSVs, quality scores, multi-user, reference output hashes |
-| `docs/` | the full research log (`REPORT.md`) |
 | `archive/` | draft-head training and vocab-selection scripts, kept for reference (not runnable as is) |
 
 ## Benchmarks and evals
