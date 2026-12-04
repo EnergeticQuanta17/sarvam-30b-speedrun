@@ -29,4 +29,3 @@ With a different `gguf` package version the file should still work, but the head
   the model's own greedy answers (weight 8) and in calibration corpora (weight 1, plus Wikipedia/Sangraha counts at 25% of
   the mass), then the rest by token id. 128k rows cover 99.86% of tokens in held-out model answers.
   The ranking script is in `archive/vocab_selection/` (it needs the original calibration data, which is not included).
-Details: `docs/REPORT.md` (round 2, track B).
