@@ -22,11 +22,13 @@ OFFICIAL_DIR=${OFFICIAL_DIR:-$MODELS_DIR/sarvam-30b-gguf}
 OFFICIAL_GGUF=${OFFICIAL_GGUF:-$OFFICIAL_DIR/sarvam-30b-Q4_K_M.gguf-00001-of-00006.gguf}
 
 # 2-bit build (the headline): IQ2_M of the whole model, all 128 experts, full vocabulary, 11.0 GB. Fits on a 16 GB card.
-# Hosted on Hugging Face by Aaravomega (quantized from Sarvam's weights with an Indic importance matrix).
-TWOBIT_REPO=${TWOBIT_REPO:-Aaravomega/sarvam-30b-GGUF-IQ2_M-IQ1_M}
-TWOBIT_FILE=${TWOBIT_FILE:-sarvam-30b-IQ2_M-indic.gguf}
+# Made by scripts/make_2bit.sh: llama-quantize IQ2_M from Sarvam's BF16 weights with the importance matrix below.
+TWOBIT_FILE=${TWOBIT_FILE:-sarvam-30b-IQ2_M.gguf}
 TWOBIT_GGUF=${TWOBIT_GGUF:-$MODELS_DIR/$TWOBIT_FILE}
-TWOBIT_SHA256=1ad85a98059d2ecca142a3d54eb67bd5d6c6dab03fe60a286baf6cef509d4992   # 11,045,053,408 bytes
+TWOBIT_SHA256=5b79fabf4c5248c1f6ac4b827fcd677c8112da52cbd23b2d7e1de5f5e74f0b5d   # 11,045,052,960 bytes
+IMATRIX_URL=${IMATRIX_URL:-https://github.com/EnergeticQuanta17/sarvam-30b-speedrun/releases/download/v1.0/imatrix_generic.gguf}
+IMATRIX_GGUF=${IMATRIX_GGUF:-$MODELS_DIR/imatrix_generic.gguf}
+IMATRIX_SHA256=eee04b3a8b459fffa8a8b0dd3b9e76b1816f02bd38fab34811634d0b529452c4   # 173,249,184 bytes
 
 # Chat-only build: made by prune/slice_gguf.py from the official file
 CHAT_GGUF=${CHAT_GGUF:-$MODELS_DIR/chat_only_k101_v128k.gguf}
