@@ -5,7 +5,7 @@
 #   7. compare the output hashes with results/reference/chat_only_7prompt.json
 # Every step is skipped when its output already exists, so the script can be re-run after a failure.
 # Env: see scripts/config.sh. Extra: SKIP_CHECKS=1, SKIP_BENCH=1, BENCH112=1 (also run the 112-prompt benchmark),
-#      TWOBIT=1 (also make the 2-bit IQ2_M file with scripts/make_2bit.sh, ~130 GB download, and benchmark it;
+#      TWOBIT=1 (also download the 2-bit IQ2_M file, 11 GB, and benchmark it; MAKE_2BIT=1 builds it from Sarvam's weights instead;
 #      with BENCH112=1 on the 112-prompt set too),
 #      JOBS (build parallelism).
 set -euo pipefail
@@ -92,7 +92,14 @@ if [ "${BENCH112:-0}" = 1 ]; then
     --prompts "$HERE/bench/speed112.jsonl" --extra '{"ignore_eos": false}'
 fi
 if [ "${TWOBIT:-0}" = 1 ]; then
-  [ -f "$TWOBIT_GGUF" ] || bash "$HERE/make_2bit.sh"
+  if [ ! -f "$TWOBIT_GGUF" ]; then
+    if [ "${MAKE_2BIT:-0}" = 1 ]; then bash "$HERE/make_2bit.sh"
+    else
+      say "downloading the 2-bit file from $TWOBIT_REPO (11.0 GB)"
+      curl -fL --retry 5 -C - -o "$TWOBIT_GGUF.part" "https://huggingface.co/$TWOBIT_REPO/resolve/main/$TWOBIT_FILE" && mv "$TWOBIT_GGUF.part" "$TWOBIT_GGUF"
+    fi
+  fi
+  [ "$(sha256_of "$TWOBIT_GGUF")" = "$TWOBIT_SHA256" ] || say "WARNING: 2-bit file sha256 differs from the one used for the published numbers"
   REPS=3 NPRED=256 bash "$HERE/bench/bench_server.sh" "$TWOBIT_GGUF" two_bit_7p "$TWOBIT_ARGS"
   if [ "${BENCH112:-0}" = 1 ]; then
     REPS=3 NPRED=512 bash "$HERE/bench/bench_server.sh" "$TWOBIT_GGUF" two_bit_112p "$TWOBIT_ARGS" \

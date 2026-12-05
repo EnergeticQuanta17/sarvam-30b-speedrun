@@ -10,8 +10,9 @@ Model weights are NOT included or redistributed here:
 - Sarvam-30B and its official Q4_K_M GGUF are made by Sarvam AI and published under the Apache License 2.0 at
   https://huggingface.co/sarvamai/sarvam-30b-gguf. prune/slice_gguf.py builds a byte-sliced copy of that file on your
   machine; prune/ only contains index lists (which experts and which output rows to keep).
-- The 2-bit IQ2_M file is not included either: scripts/make_2bit.sh makes it on your machine from Sarvam's weights
-  (https://huggingface.co/sarvamai/sarvam-30b, Apache License 2.0). Only its importance matrix is attached to the v1.0 release.
+- The 2-bit IQ2_M file is not in this repository. It is a quantization of Sarvam's weights
+  (https://huggingface.co/sarvamai/sarvam-30b, Apache License 2.0), hosted at https://huggingface.co/mpreetham/sarvam-30b-IQ2_M-GGUF
+  under the same license; scripts/make_2bit.sh rebuilds it. Its importance matrix is attached to the v1.0 release.
 - The EAGLE-3 draft head used here ("head A") is a fine-tune of sulabhkatiyar/eagle3-sarvam-30b
   (https://huggingface.co/sulabhkatiyar/eagle3-sarvam-30b, Apache License 2.0). It is not included in this repository.
 
