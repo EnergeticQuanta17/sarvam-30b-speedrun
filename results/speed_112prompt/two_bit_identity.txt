@@ -1,0 +1,11 @@
+== o2m_nodraft vs o2m_stock
+  he_46: differs at char 755/1516
+identical 0/105
+== o2m_draft vs o2m_nodraft
+  he_46: differs at char 539/1559
+identical 2/105
+== o2m_hot128_nodraft vs o2m_nodraft
+identical 105/105
+== o2m_hot128_draft vs o2m_draft
+  he_46: differs at char 539/1522
+identical 54/105

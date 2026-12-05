@@ -1,13 +1,9 @@
 run,build,prompt,decoding,max_tokens,tok_s_mean,tok_s_reps,tokens_rep0,words_rep0,draft_accept,unique_lines_per_rep,finish_rep0
 start_1400,"start: stock, Q4_K_M, expert cache",hi_brain,greedy,1400,240.9,230.2 246.3 246.2,1400,852,,26/26 26/26 26/26,length
 start_1400,"start: stock, Q4_K_M, expert cache",en_dyson,greedy,1400,244.1,241.1 245.3 246.0,1400,1126,,16/16 16/16 16/16,length
-iq2m_final_1400,2-bit IQ2_M + patches + draft head,hi_brain,greedy,1400,408.2,406.9 408.5 409.4,1400,685,0.511,25/25 25/25 25/25,length
-iq2m_final_1400,2-bit IQ2_M + patches + draft head,en_dyson,greedy,1400,405.0,405.0 405.1 404.9,1400,1042,0.5,36/36 36/36 36/36,length
+two_bit_1400,2-bit IQ2_M + patches + draft head,hi_brain,greedy,1400,398.8,397.7 399.0 399.6,1400,785,0.474,41/49 41/49 41/49,length
+two_bit_1400,2-bit IQ2_M + patches + draft head,en_dyson,greedy,1400,400.0,399.9 399.7 400.4,1400,1130,0.484,31/31 31/31 31/31,length
 start,"start: stock, Q4_K_M, expert cache",hi_brain,greedy,4096,238.3,231.9 241.6 241.5,3316,1995,,,stop
 start,"start: stock, Q4_K_M, expert cache",en_dyson,greedy,4096,238.6,236.5 239.7 239.6,4096,3233,,,length
-iq2m_final,2-bit IQ2_M + patches + draft head,hi_brain,greedy,4096,425.7,422.1 427.3 427.7,4096,1660,0.61,,length
-iq2m_final,2-bit IQ2_M + patches + draft head,en_dyson,greedy,4096,458.6,456.5 459.8 459.4,4096,3272,0.727,,length
 start_t07,"start: stock, Q4_K_M, expert cache",hi_brain,temp 0.7 top-p 0.95,4096,167.4,165.1 166.5 170.7,1435,785,,49/53 126/127 63/111,stop
 start_t07,"start: stock, Q4_K_M, expert cache",en_dyson,temp 0.7 top-p 0.95,4096,170.6,169.6 170.8 171.4,4096,3099,,77/86 46/72 77/86,length
-iq2m_final_t07,2-bit IQ2_M + patches + draft head,hi_brain,temp 0.7 top-p 0.95,4096,295.8,271.9 349.8 265.6,1896,1023,0.601,30/30 17/17 23/23,stop
-iq2m_final_t07,2-bit IQ2_M + patches + draft head,en_dyson,temp 0.7 top-p 0.95,4096,321.0,277.8 336.2 349.2,4096,3047,0.682,64/94 4/73 3/3,length
