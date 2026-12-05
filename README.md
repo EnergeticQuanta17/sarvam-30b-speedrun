@@ -19,7 +19,7 @@ Blog post: coming soon.
 
 Single user, greedy decoding, reasoning off, llama-server, RTX 5070 Ti 16 GB. Generation speed in tokens per second:
 the mean over the 89 non-code prompts of the 105-prompt benchmark (`scripts/bench/speed112.jsonl`, which holds 7 prompts
-twice; real user questions, FLORES translations, English/Hindi chat, rewrites; natural-length answers up to 512 tokens,
+twice; real user questions, FLORES translations, English/Hindi chat, rewrites; answers stop at the end of turn or at 512 tokens (most reach 512),
 3 reps, fresh server per row).
 
 | setup | model file | tok/s | peak VRAM (MiB) |
@@ -92,8 +92,8 @@ multiply from its matrix-vector kernel to a tiled kernel that is slow when each 
 
 - Linux, an NVIDIA GPU with 16 GB VRAM, a CUDA toolkit (nvcc) and driver, cmake, a C++ compiler, git, curl
 - about 32 GB RAM (the nothing-cut setup keeps the expert weights, most of the 19.6 GB file, in pinned host memory)
-- about 40 GB free disk (official file 19.6 GB + chat-only file 15.45 GB + build); making the 2-bit file needs ~135 GB more
-  while it runs (see below) and 11 GB after
+- about 40 GB free disk (official file 19.6 GB + chat-only file 15.45 GB + build), 11 GB more for the 2-bit file
+  (building it yourself instead of downloading needs ~135 GB while it runs)
 - python3 with `pip install -r requirements.txt`
 
 The numbers above were measured on an RTX 5070 Ti (sm_120, CUDA arch `120a-real`). For another GPU set
@@ -111,9 +111,11 @@ bash scripts/reproduce.sh
 `patches/`, builds llama-server with CUDA, cuts the chat-only file (and checks its sha256), runs the 7-prompt
 benchmark, and compares the output hashes with `results/reference/chat_only_7prompt.json`.
 Each step is skipped if its output already exists. All paths and settings are in `scripts/config.sh`.
-`TWOBIT=1 bash scripts/reproduce.sh` also makes the 2-bit file and benchmarks it (add `BENCH112=1` for the 105-prompt set).
+`TWOBIT=1 bash scripts/reproduce.sh` also downloads the 2-bit file from
+[mpreetham/sarvam-30b-IQ2_M-GGUF](https://huggingface.co/mpreetham/sarvam-30b-IQ2_M-GGUF) (11.0 GB, checks its sha256) and
+benchmarks it (add `BENCH112=1` for the 105-prompt set; `MAKE_2BIT=1` builds the file yourself instead of downloading).
 
-**2-bit file:** `scripts/make_2bit.sh` downloads Sarvam's official weights ([sarvamai/sarvam-30b](https://huggingface.co/sarvamai/sarvam-30b),
+**Building the 2-bit file yourself:** `scripts/make_2bit.sh` downloads Sarvam's official weights ([sarvamai/sarvam-30b](https://huggingface.co/sarvamai/sarvam-30b),
 stored as fp32, 128.6 GB) shard by shard, rewrites them as bf16 (lossless), converts them to a BF16 GGUF, and runs
 `llama-quantize --imatrix imatrix_generic.gguf ... IQ2_M`. The importance matrix (`llama-imatrix` over ~1 MB of English, code, maths
 and tool-call text, run on a Q8_0 copy of the model) is in the v1.0 release. The script checks the result against the sha256 of the measured file (`scripts/config.sh`).
@@ -126,7 +128,7 @@ How it was trained: `archive/train_draft/`.
 ## Run it
 
 ```
-scripts/run_server_2bit.sh            # 2-bit IQ2_M, all on GPU (headline; make the file first: scripts/make_2bit.sh)
+scripts/run_server_2bit.sh            # 2-bit IQ2_M, all on GPU (headline)
 scripts/run_server_chat_only.sh       # chat-only build, all on GPU
 scripts/run_server_nothing_cut.sh     # official file + GPU expert cache, nothing cut
 ```

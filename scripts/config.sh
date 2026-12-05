@@ -23,6 +23,8 @@ OFFICIAL_GGUF=${OFFICIAL_GGUF:-$OFFICIAL_DIR/sarvam-30b-Q4_K_M.gguf-00001-of-000
 
 # 2-bit build (the headline): IQ2_M of the whole model, all 128 experts, full vocabulary, 11.0 GB. Fits on a 16 GB card.
 # Made by scripts/make_2bit.sh: llama-quantize IQ2_M from Sarvam's BF16 weights with the importance matrix below.
+# The same file is hosted at https://huggingface.co/mpreetham/sarvam-30b-IQ2_M-GGUF (reproduce.sh downloads it).
+TWOBIT_REPO=${TWOBIT_REPO:-mpreetham/sarvam-30b-IQ2_M-GGUF}
 TWOBIT_FILE=${TWOBIT_FILE:-sarvam-30b-IQ2_M.gguf}
 TWOBIT_GGUF=${TWOBIT_GGUF:-$MODELS_DIR/$TWOBIT_FILE}
 TWOBIT_SHA256=5b79fabf4c5248c1f6ac4b827fcd677c8112da52cbd23b2d7e1de5f5e74f0b5d   # 11,045,052,960 bytes
