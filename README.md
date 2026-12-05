@@ -68,6 +68,11 @@ Same patched engine. Greedy, reasoning off.
 | translation | Hindi → English, chrF++ | 59.5 | 59.8 | 59.76 |
 | tool calls | 200 prompts, fully right | 119 | 132 | 120 |
 
+Compared with a community IQ2_M of the same size made with an Indic importance matrix
+([Aaravomega/sarvam-30b-GGUF-IQ2_M-IQ1_M](https://huggingface.co/Aaravomega/sarvam-30b-GGUF-IQ2_M-IQ1_M)), this file has the same
+speed (430.0 vs 432.2) and translation, maths and tool scores within 3 points, and more HumanEval passes (130 vs 118;
+19 problems solved only by this file, 7 only by the community one; exact McNemar p = 0.03).
+
 The chat-only expert list was picked with chat, translation and tool-call text, no code; code is what broke (all experts but
 128k rows: HumanEval 56.7%; 101 experts with all rows: 3.0%). Details: `results/quality/`.
 
