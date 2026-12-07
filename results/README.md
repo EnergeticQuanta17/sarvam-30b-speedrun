@@ -15,6 +15,7 @@ CSV columns of `bench.csv` files: tag, mean tok/s, stdev across reps, prompt tok
 | `multi_user/` | Aggregate and per-user tok/s, 1-32 users for the 4-bit builds and 1-128 for the 2-bit build (2 rounds x 256 tokens per user, context max(8192, users x 1024)). |
 | `multi_user/plateau_profile/` | Kernel profiles at 4/8/16/32 users explaining why 8 and 16 users give the same total. |
 | `quality/two_bit/` | The 2-bit IQ2_M build: HumanEval/MBPP, GSM8K, translation and tool calls. |
+| `context/` | Generation speed vs conversation length, up to the 131k-token context. |
 | `race_long/` | The long-answer race: speed and text of the start build and the 2-bit build. |
 | `quality/gsm8k/` | GSM8K scores for the full model, the chat-only build and 101 experts alone. |
 | `multi_user/hot_vocab/` | Hot-vocab trick with 1-16 users (it helps at 1 user, hurts from 2). |

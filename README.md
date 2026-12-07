@@ -55,6 +55,16 @@ Asked for 1,500-2,000 words and capped at 1,400 tokens (greedy, 3 runs): the sta
 244 (English), the 2-bit headline build 399 and 400. From token 1,312 the 2-bit build's English answer repeats its previous
 paragraph word for word (greedy decoding). Details: `results/race_long/`.
 
+### Long conversations
+
+2-bit build, one user, no draft head: generation speed after a prompt of the given length (`results/context/`).
+
+| prompt tokens | 512 | 4,096 | 8,192 | 16,384 | 32,768 | 130,816 |
+|---|---:|---:|---:|---:|---:|---:|
+| tok/s | 340 | 306 | 317 | 301 | 268 | 164 |
+
+It holds the model's whole 131k-token context. The chat-only build fits 49k tokens (246 tok/s there) and runs out of memory at 65k.
+
 ## Quality: what each way of fitting the card costs
 
 Same patched engine. Greedy, reasoning off.
